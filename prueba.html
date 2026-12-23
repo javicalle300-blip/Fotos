@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prueba: buscar en fotos</title>
+<style>
+:root{color-scheme:light dark}
+body{font:18px/1.4 system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+input,button{font:inherit;padding:.6rem;width:100%;box-sizing:border-box;margin:.3rem 0}
+figure{margin:1rem 0}
+img{max-width:100%;border-radius:.5rem}
+</style>
+</head>
+<body>
+<h1>Buscar en fotos</h1>
+<p>Tus fotos se analizan en este móvil y no se suben a ningún sitio.</p>
+<label>1. Elige unas 10 fotos<input type="file" id="archivos" accept="image/*" multiple disabled></label>
+<form id="form">
+<label>2. Busca en inglés<input id="q" value="a man with a moustache"></label>
+<button id="buscar" disabled>Buscar</button>
+</form>
+<p id="estado" aria-live="polite">Descargando la IA (unos 150 MB, usa wifi)…</p>
+<div id="res"></div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const fotos = [];
+const decir = t => $('estado').textContent = t;
+const unidad = v => { const n = Math.hypot(...v); return Array.from(v, x => x / n); };
+try {
+  const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
+  const id = 'Xenova/clip-vit-base-patch32';
+  const op = { dtype: 'q8' };
+  const [proc, tok, vision, texto] = await Promise.all([
+    T.AutoProcessor.from_pretrained(id),
+    T.AutoTokenizer.from_pretrained(id),
+    T.CLIPVisionModelWithProjection.from_pretrained(id, op),
+    T.CLIPTextModelWithProjection.from_pretrained(id, op)
+  ]);
+  decir('IA lista. Elige tus fotos.');
+  $('archivos').disabled = false;
+
+  $('archivos').onchange = async () => {
+    const lista = [...$('archivos').files];
+    $('archivos').disabled = $('buscar').disabled = true;
+    fotos.length = 0;
+    $('res').textContent = '';
+    let fallos = 0;
+    for (const [i, f] of lista.entries()) {
+      decir(`Analizando foto ${i + 1} de ${lista.length}…`);
+      try {
+        const url = URL.createObjectURL(f);
+        const img = await T.RawImage.read(url);
+        const { image_embeds } = await vision(await proc(img));
+        fotos.push({ url, v: unidad(image_embeds.data) });
+      } catch (e) { fallos++; }
+    }
+    decir(`Fotos analizadas: ${fotos.length}.` + (fallos ? ` No se pudieron leer: ${fallos}.` : ''));
+    $('archivos').disabled = false;
+    $('buscar').disabled = !fotos.length;
+  };
+
+  $('form').onsubmit = async e => {
+    e.preventDefault();
+    const q = $('q').value.trim();
+    if (!q || !fotos.length) return;
+    const { text_embeds } = await texto(tok([q], { padding: true, truncation: true }));
+    const t = unidad(text_embeds.data);
+    const orden = fotos
+      .map(f => ({ url: f.url, s: f.v.reduce((a, x, i) => a + x * t[i], 0) }))
+      .sort((a, b) => b.s - a.s);
+    $('res').textContent = '';
+    orden.forEach((f, i) => {
+      const fig = document.createElement('figure');
+      const img = document.createElement('img');
+      img.src = f.url;
+      img.alt = 'Resultado ' + (i + 1);
+      const pie = document.createElement('figcaption');
+      pie.textContent = `Puesto ${i + 1} (parecido ${f.s.toFixed(2)})`;
+      fig.append(img, pie);
+      $('res').append(fig);
+    });
+  };
+} catch (e) {
+  decir('No se pudo cargar la IA. Revisa la conexión y recarga la página.');
+  console.error(e);
+}
+</script>
+</body>
+</html>
